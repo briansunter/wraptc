@@ -175,7 +175,7 @@ export class ConfigLoader {
       return null;
     }
 
-    const config: any = {};
+    const config: Record<string, unknown> = {};
 
     for (const [key, value] of envVars) {
       // Convert WTC_ROUTING__DEFAULT_ORDER='["qwen-code","gemini"]' to config.routing.defaultOrder
@@ -195,7 +195,7 @@ export class ConfigLoader {
     return str.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
   }
 
-  private parseEnvValue(value: string | undefined): any {
+  private parseEnvValue(value: string | undefined): string | number | boolean | undefined {
     if (!value) return value;
     // Try to parse as JSON first
     try {
@@ -206,7 +206,7 @@ export class ConfigLoader {
     }
   }
 
-  private setNestedProperty(obj: any, path: string[], value: any): void {
+  private setNestedProperty(obj: Record<string, unknown>, path: string[], value: unknown): void {
     if (path.length === 0) {
       // For empty path, set the value directly on the object
       obj[""] = value;
@@ -220,7 +220,7 @@ export class ConfigLoader {
       if (!(key in current)) {
         current[key] = {};
       }
-      current = current[key];
+      current = current[key] as Record<string, unknown>;
     }
 
     current[path[path.length - 1]] = value;
@@ -235,12 +235,18 @@ export class ConfigLoader {
     return merged;
   }
 
-  private deepMerge(target: any, source: any): any {
+  private deepMerge(
+    target: Record<string, unknown>,
+    source: Record<string, unknown>,
+  ): Record<string, unknown> {
     const result = { ...target };
 
     for (const key in source) {
       if (source[key] && typeof source[key] === "object" && !Array.isArray(source[key])) {
-        result[key] = this.deepMerge(result[key] || {}, source[key]);
+        result[key] = this.deepMerge(
+          (result[key] || {}) as Record<string, unknown>,
+          source[key] as Record<string, unknown>,
+        );
       } else {
         result[key] = source[key];
       }

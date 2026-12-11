@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import type { CodingRequest } from "../../core/index.js";
-import { WrapTerminalCoderMCPServer } from "../server.js";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import type { CodingRequest } from "../../core/index";
+import { WrapTerminalCoder } from "../../core/index";
+import { WrapTerminalCoderMCPServer } from "../server";
 
 // Mock WrapTerminalCoder
 const mockRoute = mock(async (request: CodingRequest) => ({
@@ -32,19 +33,7 @@ const mockWrapTerminalCoder = {
   getProviderInfo: mockGetProviderInfo,
 };
 
-mock.module("../../core/index.js", () => ({
-  WrapTerminalCoder: {
-    create: mock(async () => mockWrapTerminalCoder),
-  },
-  CodingRequestSchema: {
-    safeParse: mock((data: any) => ({
-      success: true,
-      data,
-    })),
-  },
-}));
-
-// Mock MCP SDK
+// Mock MCP SDK - these don't affect other tests since no other test imports MCP SDK
 const mockSetRequestHandler = mock();
 const mockConnect = mock(async () => {});
 
@@ -68,6 +57,7 @@ mock.module("@modelcontextprotocol/sdk/types.js", () => ({
 
 describe("WrapTerminalCoderMCPServer", () => {
   let server: WrapTerminalCoderMCPServer;
+  let createSpy: ReturnType<typeof spyOn>;
 
   beforeEach(() => {
     // Reset mocks
@@ -76,7 +66,16 @@ describe("WrapTerminalCoderMCPServer", () => {
     mockRoute.mockClear();
     mockGetProviderInfo.mockClear();
 
+    // Spy on WrapTerminalCoder.create instead of mock.module
+    createSpy = spyOn(WrapTerminalCoder, "create").mockResolvedValue(
+      mockWrapTerminalCoder as any,
+    );
+
     server = new WrapTerminalCoderMCPServer();
+  });
+
+  afterEach(() => {
+    createSpy.mockRestore();
   });
 
   describe("constructor", () => {

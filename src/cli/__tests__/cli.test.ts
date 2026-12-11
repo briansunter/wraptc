@@ -1,69 +1,51 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
-import { WrapTerminalCoder } from "../../core/index.js";
-import { ConfigLoader } from "../../core/index.js";
-import { StateManager } from "../../core/index.js";
-import { Router } from "../../core/index.js";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { WrapTerminalCoder } from "../../core/index";
+import { ConfigLoader } from "../../core/index";
+import { StateManager } from "../../core/index";
 
-// Mock the core modules
-mock.module("../../core/index.js", () => {
+// Create mock WTC instance
+function createMockWTC() {
   return {
-    WrapTerminalCoder: {
-      create: mock(async () => ({
-        providers: new Map(),
-        config: {},
-        stateManager: new StateManager(),
-        router: new Router(new Map(), { config: {}, stateManager: new StateManager() }),
-        route: mock(async (req: any) => ({
-          provider: "gemini",
-          text: "Mock response",
-          usage: { inputTokens: 10, outputTokens: 20 },
-          meta: { elapsedMs: 100 },
-        })),
-        routeStream: async function* (req: any) {
-          yield {
-            provider: "gemini",
-            text: "Mock stream response",
-            usage: { inputTokens: 10, outputTokens: 20 },
-            meta: { elapsedMs: 100 },
-          };
-        },
-        getProviderInfo: mock(async () => [
-          {
-            id: "gemini",
-            displayName: "Gemini CLI",
-            requestsToday: 5,
-            outOfCreditsUntil: undefined,
-          },
-        ]),
-      })),
-    },
-    ConfigLoader: mock(() => ({
-      loadConfig: mock(async () => ({
-        routing: { defaultOrder: ["gemini", "qwen-code", "codex"] },
-        providers: {},
-        credits: { providers: {} },
-      })),
+    providers: new Map(),
+    config: {},
+    route: mock(async (req: any) => ({
+      provider: "gemini",
+      text: "Mock response",
+      usage: { inputTokens: 10, outputTokens: 20 },
+      meta: { elapsedMs: 100 },
     })),
-    StateManager: mock(() => ({
-      initialize: mock(async () => {}),
-      getProviderState: mock(async () => ({
-        requestsToday: 0,
-        outOfCreditsUntil: undefined,
-        lastErrors: [],
-      })),
-      recordSuccess: mock(async () => {}),
-      recordError: mock(async () => {}),
-    })),
-    Router: mock(() => ({
-      route: mock(async (req: any) => ({
+    routeStream: async function* (req: any) {
+      yield {
         provider: "gemini",
-        text: "Mock response",
-      })),
-    })),
+        text: "Mock stream response",
+        usage: { inputTokens: 10, outputTokens: 20 },
+        meta: { elapsedMs: 100 },
+      };
+    },
+    getProviderInfo: mock(async () => [
+      {
+        id: "gemini",
+        displayName: "Gemini CLI",
+        requestsToday: 5,
+        outOfCreditsUntil: undefined,
+      },
+    ]),
   };
-});
+}
 
 describe("CLI Integration", () => {
+  let createSpy: ReturnType<typeof spyOn>;
+
+  beforeEach(() => {
+    createSpy = spyOn(WrapTerminalCoder, "create").mockResolvedValue(
+      createMockWTC() as any,
+    );
+  });
+
+  afterEach(() => {
+    createSpy.mockRestore();
+  });
+
   describe("Providers Command", () => {
     test("should list providers", async () => {
       const wtc = await WrapTerminalCoder.create();
@@ -158,7 +140,8 @@ describe("CLI Integration", () => {
 
   describe("State Management", () => {
     test("should track provider state", async () => {
-      const stateManager = new StateManager();
+      const tempPath = `/tmp/cli-test-state-${Date.now()}.json`;
+      const stateManager = new StateManager({ statePath: tempPath });
       await stateManager.initialize();
 
       const state = await stateManager.getProviderState("gemini");
@@ -167,14 +150,9 @@ describe("CLI Integration", () => {
     });
 
     test("should record successful requests", async () => {
-      // Override mock for this test to track state changes
-      const mockGetState = mock(async () => ({
-        requestsToday: 1,
-        outOfCreditsUntil: undefined,
-        lastErrors: [],
-      }));
-      const stateManager = new StateManager();
-      stateManager.getProviderState = mockGetState;
+      const tempPath = `/tmp/cli-test-state-${Date.now()}.json`;
+      const stateManager = new StateManager({ statePath: tempPath });
+      await stateManager.initialize();
 
       await stateManager.recordSuccess("gemini");
 
@@ -185,6 +163,18 @@ describe("CLI Integration", () => {
 });
 
 describe("CLI Commands", () => {
+  let createSpy: ReturnType<typeof spyOn>;
+
+  beforeEach(() => {
+    createSpy = spyOn(WrapTerminalCoder, "create").mockResolvedValue(
+      createMockWTC() as any,
+    );
+  });
+
+  afterEach(() => {
+    createSpy.mockRestore();
+  });
+
   describe("Providers Command", () => {
     test("should return JSON array of providers", async () => {
       const wtc = await WrapTerminalCoder.create();

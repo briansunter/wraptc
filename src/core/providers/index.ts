@@ -12,6 +12,12 @@ import type {
   TokenUsage,
 } from "../types";
 
+/** Maximum output size from a provider process */
+export const MAX_OUTPUT_BYTES = 100 * 1024 * 1024; // 100MB
+
+/** Maximum stderr size to capture */
+export const MAX_STDERR_BYTES = 1024 * 1024; // 1MB
+
 // Re-export ProviderInvokeOptions for convenience
 export type { ProviderInvokeOptions };
 
@@ -117,7 +123,7 @@ export abstract class BaseProvider implements Provider {
 export abstract class ProcessProvider extends BaseProvider {
   protected readonly binaryPath: string;
   // Configurable output size limit (default 100MB)
-  protected readonly maxOutputSize: number = 100 * 1024 * 1024;
+  protected readonly maxOutputSize: number = MAX_OUTPUT_BYTES;
 
   constructor(id: string, displayName: string, config: ProviderConfig) {
     super(id, displayName, config);
@@ -261,7 +267,7 @@ export abstract class ProcessProvider extends BaseProvider {
     // Collect stderr for error reporting (with 1MB limit)
     const stderrChunks: string[] = [];
     let stderrSize = 0;
-    const maxStderrSize = 1024 * 1024; // 1MB limit
+    const maxStderrSize = MAX_STDERR_BYTES;
 
     if (proc.stderr) {
       const reader = proc.stderr.getReader();

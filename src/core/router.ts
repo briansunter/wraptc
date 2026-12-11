@@ -8,6 +8,21 @@ import type {
 } from "./types";
 import type { Config } from "./types";
 
+/** Cooldown duration when a provider hits OUT_OF_CREDITS or RATE_LIMIT */
+const COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
+
+interface ProcessError extends Error {
+  exitCode?: number;
+  stdout?: string;
+}
+
+function isProcessError(err: unknown): err is ProcessError {
+  return (
+    err instanceof Error &&
+    ("exitCode" in err || "stdout" in err)
+  );
+}
+
 export interface RouterOptions {
   config: Config;
   stateManager: StateManager;
@@ -18,6 +33,13 @@ export interface RouterOptions {
  */
 interface AsyncProviderMap extends Map<string, Provider> {
   getAsync?(key: string): Promise<Provider | null>;
+}
+
+/** Entry tracked when a provider is skipped or fails */
+interface ProviderError {
+  provider: string;
+  error: Error;
+  kind: ProviderErrorKind;
 }
 
 export class Router {
@@ -43,23 +65,15 @@ export class Router {
     return this.providers.get(id) || null;
   }
 
-  async route(
-    req: CodingRequest,
-    opts: { signal?: AbortSignal; cwd?: string } = {},
-  ): Promise<CodingResponse> {
-    const startTime = Date.now();
-
-    // Build candidate list
-    const candidates = this.getCandidateProviders(req);
-    if (candidates.length === 0) {
-      throw new Error(
-        "No providers configured. Add providers to your config or check your routing.defaultOrder setting.",
-      );
-    }
-
-    // Try each provider in order
-    const errors: Array<{ provider: string; error: Error; kind: ProviderErrorKind }> = [];
-
+  /**
+   * Iterate through candidate providers and yield each one that passes
+   * availability checks (loaded, not out-of-credits, within daily limit).
+   * Providers that fail checks are recorded in the errors array.
+   */
+  private async *getAvailableProviders(
+    candidates: string[],
+    errors: ProviderError[],
+  ): AsyncGenerator<{ providerId: string; provider: Provider }> {
     for (const providerId of candidates) {
       const provider = await this.getProvider(providerId);
       if (!provider) {
@@ -105,6 +119,106 @@ export class Router {
         continue;
       }
 
+      yield { providerId, provider };
+    }
+  }
+
+  /**
+   * Build a ProviderErrorContext from a caught error.
+   */
+  private buildErrorContext(error: unknown): ProviderErrorContext {
+    const isProcess = isProcessError(error);
+    const err = isProcess ? error : (error as Error);
+    return {
+      exitCode: isProcess ? error.exitCode : undefined,
+      stderr: err.message,
+      stdout: isProcess ? error.stdout : undefined,
+    };
+  }
+
+  /**
+   * Classify a provider error, update state, and either throw (for user-fixable errors)
+   * or return the error entry so the caller can continue to the next provider.
+   */
+  private async handleProviderError(
+    providerId: string,
+    provider: Provider,
+    error: unknown,
+  ): Promise<ProviderError> {
+    const err = error instanceof Error ? error : new Error(String(error));
+    const context = this.buildErrorContext(error);
+    const errorKind = provider.classifyError(context);
+
+    // Update state based on error
+    await this.stateManager.recordError(providerId, errorKind, err.message);
+
+    // For OUT_OF_CREDITS or RATE_LIMIT, mark provider as unavailable for cooldown
+    if (errorKind === "OUT_OF_CREDITS" || errorKind === "RATE_LIMIT") {
+      const cooldownTime = new Date(Date.now() + COOLDOWN_MS);
+      await this.stateManager.markOutOfCredits(providerId, cooldownTime);
+    }
+
+    // Errors that should fail immediately (user needs to fix request/config)
+    if (errorKind === "BAD_REQUEST") {
+      throw new Error(
+        `Bad request to ${providerId}: ${err.message}. Check your prompt and options.`,
+      );
+    }
+    if (errorKind === "UNAUTHORIZED") {
+      throw new Error(
+        `Unauthorized for ${providerId}: ${err.message}. Check your API key or authentication.`,
+      );
+    }
+    if (errorKind === "FORBIDDEN") {
+      throw new Error(
+        `Access denied for ${providerId}: ${err.message}. Check your permissions or subscription.`,
+      );
+    }
+    if (errorKind === "CONTEXT_LENGTH") {
+      throw new Error(
+        `Context too long for ${providerId}: ${err.message}. Try a shorter prompt or fewer files.`,
+      );
+    }
+    if (errorKind === "CONTENT_FILTER") {
+      throw new Error(
+        `Content filtered by ${providerId}: ${err.message}. Rephrase your prompt to avoid policy violations.`,
+      );
+    }
+
+    // For other errors, return entry so caller can continue to next provider
+    return { provider: providerId, error: err, kind: errorKind };
+  }
+
+  /**
+   * Build and throw the "all providers failed" error.
+   */
+  private throwAllProvidersFailed(candidates: string[], errors: ProviderError[]): never {
+    const errorSummary = errors
+      .map((e) => `${e.provider} (${e.kind}): ${e.error.message}`)
+      .join("; ");
+    throw new Error(
+      `All ${errors.length} providers failed. Tried: ${candidates.join(", ")}. Details: ${errorSummary}`,
+    );
+  }
+
+  async route(
+    req: CodingRequest,
+    opts: { signal?: AbortSignal; cwd?: string } = {},
+  ): Promise<CodingResponse> {
+    const startTime = Date.now();
+
+    // Build candidate list
+    const candidates = this.getCandidateProviders(req);
+    if (candidates.length === 0) {
+      throw new Error(
+        "No providers configured. Add providers to your config or check your routing.defaultOrder setting.",
+      );
+    }
+
+    // Try each provider in order
+    const errors: ProviderError[] = [];
+
+    for await (const { providerId, provider } of this.getAvailableProviders(candidates, errors)) {
       try {
         // Execute request
         const result = await provider.runOnce(req, opts);
@@ -122,63 +236,13 @@ export class Router {
           },
         };
       } catch (error) {
-        const err = error as Error;
-        const context: ProviderErrorContext = {
-          exitCode: "exitCode" in err ? (err as any).exitCode : undefined,
-          stderr: err.message,
-          stdout: "stdout" in err ? (err as any).stdout : undefined,
-        };
-
-        const errorKind = provider.classifyError(context);
-
-        // Update state based on error
-        await this.stateManager.recordError(providerId, errorKind, err.message);
-
-        // For OUT_OF_CREDITS or RATE_LIMIT, mark provider as unavailable for cooldown
-        if (errorKind === "OUT_OF_CREDITS" || errorKind === "RATE_LIMIT") {
-          const cooldownTime = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
-          await this.stateManager.markOutOfCredits(providerId, cooldownTime);
-        }
-
-        // Errors that should fail immediately (user needs to fix request/config)
-        if (errorKind === "BAD_REQUEST") {
-          throw new Error(
-            `Bad request to ${providerId}: ${err.message}. Check your prompt and options.`,
-          );
-        }
-        if (errorKind === "UNAUTHORIZED") {
-          throw new Error(
-            `Unauthorized for ${providerId}: ${err.message}. Check your API key or authentication.`,
-          );
-        }
-        if (errorKind === "FORBIDDEN") {
-          throw new Error(
-            `Access denied for ${providerId}: ${err.message}. Check your permissions or subscription.`,
-          );
-        }
-        if (errorKind === "CONTEXT_LENGTH") {
-          throw new Error(
-            `Context too long for ${providerId}: ${err.message}. Try a shorter prompt or fewer files.`,
-          );
-        }
-        if (errorKind === "CONTENT_FILTER") {
-          throw new Error(
-            `Content filtered by ${providerId}: ${err.message}. Rephrase your prompt to avoid policy violations.`,
-          );
-        }
-
-        // For other errors, log and continue to next provider
-        errors.push({ provider: providerId, error: err, kind: errorKind });
+        const errorEntry = await this.handleProviderError(providerId, provider, error);
+        errors.push(errorEntry);
       }
     }
 
     // All providers failed
-    const errorSummary = errors
-      .map((e) => `${e.provider} (${e.kind}): ${e.error.message}`)
-      .join("; ");
-    throw new Error(
-      `All ${errors.length} providers failed. Tried: ${candidates.join(", ")}. Details: ${errorSummary}`,
-    );
+    this.throwAllProvidersFailed(candidates, errors);
   }
 
   async *routeStream(
@@ -196,55 +260,10 @@ export class Router {
     }
 
     // Try each provider in order
-    const errors: Array<{ provider: string; error: Error; kind: ProviderErrorKind }> = [];
+    const errors: ProviderError[] = [];
 
-    for (const providerId of candidates) {
-      const provider = await this.getProvider(providerId);
-      if (!provider) {
-        errors.push({
-          provider: providerId,
-          error: new Error(`Provider ${providerId} not found or unavailable`),
-          kind: "NOT_FOUND",
-        });
-        continue;
-      }
-
-      // Check if provider is marked as out of credits
-      const state = await this.stateManager.getProviderState(providerId);
-      if (state.outOfCreditsUntil && new Date(state.outOfCreditsUntil) > new Date()) {
-        errors.push({
-          provider: providerId,
-          error: new Error(
-            `Provider ${providerId} is out of credits until ${state.outOfCreditsUntil}`,
-          ),
-          kind: "OUT_OF_CREDITS",
-        });
-        continue;
-      }
-
-      // Check daily limit
-      const creditConfig = this.config.credits.providers[providerId];
-      if (
-        creditConfig &&
-        "dailyRequestLimit" in creditConfig &&
-        state.requestsToday >= creditConfig.dailyRequestLimit
-      ) {
-        const tomorrow = new Date();
-        tomorrow.setDate(tomorrow.getDate() + 1);
-        tomorrow.setHours(0, 0, 0, 0);
-        await this.stateManager.markOutOfCredits(providerId, tomorrow);
-
-        errors.push({
-          provider: providerId,
-          error: new Error(`Daily request limit exceeded for ${providerId}`),
-          kind: "OUT_OF_CREDITS",
-        });
-        continue;
-      }
-
+    for await (const { providerId, provider } of this.getAvailableProviders(candidates, errors)) {
       try {
-        const fullText = "";
-
         // Execute streaming request
         for await (const event of provider.runStream(req, opts)) {
           if (event.type === "complete") {
@@ -264,59 +283,13 @@ export class Router {
           // Pass through events (could be extended to yield events too)
         }
       } catch (error) {
-        const err = error as Error;
-        const context: ProviderErrorContext = {
-          exitCode: "exitCode" in err ? (err as any).exitCode : undefined,
-          stderr: err.message,
-          stdout: "stdout" in err ? (err as any).stdout : undefined,
-        };
-
-        const errorKind = provider.classifyError(context);
-        await this.stateManager.recordError(providerId, errorKind, err.message);
-
-        if (errorKind === "OUT_OF_CREDITS" || errorKind === "RATE_LIMIT") {
-          const cooldownTime = new Date(Date.now() + 60 * 60 * 1000);
-          await this.stateManager.markOutOfCredits(providerId, cooldownTime);
-        }
-
-        // Errors that should fail immediately (user needs to fix request/config)
-        if (errorKind === "BAD_REQUEST") {
-          throw new Error(
-            `Bad request to ${providerId}: ${err.message}. Check your prompt and options.`,
-          );
-        }
-        if (errorKind === "UNAUTHORIZED") {
-          throw new Error(
-            `Unauthorized for ${providerId}: ${err.message}. Check your API key or authentication.`,
-          );
-        }
-        if (errorKind === "FORBIDDEN") {
-          throw new Error(
-            `Access denied for ${providerId}: ${err.message}. Check your permissions or subscription.`,
-          );
-        }
-        if (errorKind === "CONTEXT_LENGTH") {
-          throw new Error(
-            `Context too long for ${providerId}: ${err.message}. Try a shorter prompt or fewer files.`,
-          );
-        }
-        if (errorKind === "CONTENT_FILTER") {
-          throw new Error(
-            `Content filtered by ${providerId}: ${err.message}. Rephrase your prompt to avoid policy violations.`,
-          );
-        }
-
-        errors.push({ provider: providerId, error: err, kind: errorKind });
+        const errorEntry = await this.handleProviderError(providerId, provider, error);
+        errors.push(errorEntry);
       }
     }
 
     // All providers failed
-    const errorSummary = errors
-      .map((e) => `${e.provider} (${e.kind}): ${e.error.message}`)
-      .join("; ");
-    throw new Error(
-      `All ${errors.length} providers failed. Tried: ${candidates.join(", ")}. Details: ${errorSummary}`,
-    );
+    this.throwAllProvidersFailed(candidates, errors);
   }
 
   private getCandidateProviders(req: CodingRequest): string[] {

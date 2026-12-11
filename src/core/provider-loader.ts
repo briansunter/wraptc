@@ -8,7 +8,7 @@
  * Bun imports TypeScript directly - no build step required!
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, watch as fsWatch } from "node:fs";
 import { join } from "node:path";
 import { type ProviderDefinition, ProviderDefinitionSchema } from "./define-provider";
 
@@ -112,12 +112,18 @@ export async function watchProviderConfigs(
     }
 
     try {
-      const watcher = Bun.file(resolvedDir).watch();
-
       // Debounce reloads
       let reloadTimeout: ReturnType<typeof setTimeout> | null = null;
 
-      const handleChange = async () => {
+      const watcher = fsWatch(resolvedDir, (_eventType, filename) => {
+        // Only react to .ts file changes (ignore .d.ts and .test.ts)
+        if (
+          !filename?.endsWith(".ts") ||
+          filename.endsWith(".d.ts") ||
+          filename.endsWith(".test.ts")
+        ) {
+          return;
+        }
         if (reloadTimeout) {
           clearTimeout(reloadTimeout);
         }
@@ -125,13 +131,11 @@ export async function watchProviderConfigs(
           const providers = await loadProviderConfigs();
           onChange(providers);
         }, 100);
-      };
+      });
 
-      // Note: Bun.file().watch() is for files, not directories
-      // For directory watching, we'd need a different approach
-      // This is a simplified version
       watchers.push({
         close: () => {
+          watcher.close();
           if (reloadTimeout) {
             clearTimeout(reloadTimeout);
           }

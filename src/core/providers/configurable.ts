@@ -24,7 +24,7 @@ import type {
   ProviderInfo,
   TokenUsage,
 } from "../types";
-import type { Provider, ProviderInvokeOptions } from "./index";
+import { MAX_OUTPUT_BYTES, type Provider, type ProviderInvokeOptions } from "./index";
 
 // Default timeout: 60 seconds
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -37,7 +37,7 @@ export class ConfigurableProvider implements Provider {
   public readonly capabilities?: string[];
 
   private readonly definition: ProviderDefinition;
-  private readonly maxOutputSize: number = 100 * 1024 * 1024; // 100MB
+  private readonly maxOutputSize: number = MAX_OUTPUT_BYTES;
 
   constructor(definition: ProviderDefinition) {
     this.definition = definition;

@@ -4,6 +4,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import pkg from "../../package.json";
 import { CodingRequestSchema, WrapTerminalCoder } from "../core/index";
 import type { CodingRequest } from "../core/index";
 
@@ -32,7 +33,7 @@ class WrapTerminalCoderMCPServer {
     this.server = new Server(
       {
         name: "wrap-terminalcoder-mcp",
-        version: "0.1.0",
+        version: pkg.version,
       },
       {
         capabilities: {

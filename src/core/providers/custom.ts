@@ -6,11 +6,10 @@ import type {
   ProviderErrorContext,
   ProviderErrorKind,
 } from "../types";
-import { BaseProvider, type ProviderInvokeOptions } from "./index";
+import { BaseProvider, MAX_OUTPUT_BYTES, MAX_STDERR_BYTES, type ProviderInvokeOptions } from "./index";
 
 export class CustomProvider extends BaseProvider {
-  // Configurable output size limit (default 100MB)
-  private readonly maxOutputSize: number = 100 * 1024 * 1024;
+  private readonly maxOutputSize: number = MAX_OUTPUT_BYTES;
 
   constructor(id: string, config: ProviderConfig) {
     super(id, id, config);
@@ -193,7 +192,7 @@ export class CustomProvider extends BaseProvider {
     // Collect stderr with array buffering (with 1MB limit)
     const stderrChunks: string[] = [];
     let stderrSize = 0;
-    const maxStderrSize = 1024 * 1024; // 1MB limit
+    const maxStderrSize = MAX_STDERR_BYTES;
 
     if (proc.stderr) {
       const reader = proc.stderr.getReader();

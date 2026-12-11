@@ -1,6 +1,9 @@
 // Memory monitoring utilities for wrap-terminalcoder
 // Helps prevent memory leaks and monitor memory usage
 
+/** Default interval for periodic memory monitoring */
+const DEFAULT_MONITOR_INTERVAL_MS = 30_000;
+
 export interface MemoryStats {
   heapUsed: number;
   heapTotal: number;
@@ -33,13 +36,13 @@ export class MemoryMonitor {
    * Get current memory usage statistics
    */
   getMemoryStats(): MemoryStats {
-    const usage = process.memoryUsage();
+    const usage = process.memoryUsage() as NodeJS.MemoryUsage & { arrayBuffers?: number };
     return {
       heapUsed: Math.round(usage.heapUsed / 1024 / 1024), // MB
       heapTotal: Math.round(usage.heapTotal / 1024 / 1024), // MB
       external: Math.round(usage.external / 1024 / 1024), // MB
       rss: Math.round(usage.rss / 1024 / 1024), // MB
-      arrayBuffers: Math.round((usage as any).arrayBuffers / 1024 / 1024), // MB
+      arrayBuffers: Math.round((usage.arrayBuffers ?? 0) / 1024 / 1024), // MB
     };
   }
 
@@ -71,7 +74,10 @@ export class MemoryMonitor {
   /**
    * Start periodic memory monitoring
    */
-  startMonitoring(intervalMs = 30000, logLevel: "info" | "warn" | "error" = "info"): void {
+  startMonitoring(
+    intervalMs = DEFAULT_MONITOR_INTERVAL_MS,
+    logLevel: "info" | "warn" | "error" = "info",
+  ): void {
     if (this.isMonitoring) {
       console.log("[MemoryMonitor] Already monitoring memory usage");
       return;

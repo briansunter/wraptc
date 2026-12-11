@@ -2,6 +2,12 @@ import { rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { FullState, ProviderErrorKind, ProviderState } from "./types";
 
+/** Debounce interval for persisting state to disk */
+const SAVE_DEBOUNCE_MS = 1000;
+
+/** Maximum number of recent errors to retain per provider */
+const MAX_ERROR_HISTORY = 10;
+
 export interface StateManagerOptions {
   statePath?: string;
 }
@@ -133,8 +139,8 @@ export class StateManager {
     state.consecutiveErrors++;
 
     // Keep only last 10 errors
-    if (state.lastErrors.length > 10) {
-      state.lastErrors = state.lastErrors.slice(-10);
+    if (state.lastErrors.length > MAX_ERROR_HISTORY) {
+      state.lastErrors = state.lastErrors.slice(-MAX_ERROR_HISTORY);
     }
 
     this.isDirty = true;
@@ -219,7 +225,7 @@ export class StateManager {
     // Debounce saves to avoid too many writes
     this.saveTimer = setTimeout(() => {
       this.save().catch(console.error);
-    }, 1000);
+    }, SAVE_DEBOUNCE_MS);
   }
 
   async save(): Promise<void> {

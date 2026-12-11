@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 
 import { Command } from "commander";
+import pkg from "../../package.json";
 import { WrapTerminalCoder } from "../core/index";
 import { CodingRequestSchema } from "../core/index";
 import type { CodingRequest } from "../core/index";
@@ -11,7 +12,7 @@ const program = new Command();
 program
   .name("wraptc")
   .description("wraptc - unified CLI for multiple coding agents")
-  .version("0.1.0")
+  .version(pkg.version)
   .option("--mcp", "Start MCP server mode");
 
 // Handle MCP mode flag
@@ -65,7 +66,7 @@ program
         prompt: prompt.trim(),
         mode: options.mode,
         language: options.lang,
-        fileContext: options.file,
+        files: options.file,
         temperature: options.temperature,
         stream: options.stream,
         provider: options.use, // Changed from options.provider
